@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Omegle Clone - Start & Stop</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 20px auto; padding: 0 16px; background: #f8fafc; }
+    .top-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+    .tag-box { display: flex; align-items: center; gap: 8px; }
+    .tag-box input { padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; width: 240px; }
+    .main-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 8px; }
+    .videos { display: flex; flex-direction: column; gap: 12px; }
+    video { width: 100%; height: 240px; background: #0f172a; border-radius: 8px; object-fit: cover; }
+    .video-box { position: relative; }
+    .label { position: absolute; bottom: 8px; left: 8px; background: rgba(0,0,0,0.6); color: white; padding: 2px 8px; border-radius: 4px; font-size: 12px; }
+    .media-controls { display: flex; gap: 8px; }
+    .media-controls button { flex: 1; background: #334155; color: white; padding: 8px 12px; font-size: 13px; }
+    .media-controls button.off { background: #d97706; }
+    .chat-box { display: flex; flex-direction: column; background: white; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; height: 536px; }
+    #messages { flex: 1; overflow-y: auto; padding-right: 4px; margin-bottom: 6px; }
+    #typing-indicator { min-height: 20px; font-size: 13px; color: #475569; font-style: italic; margin-bottom: 6px; }
+    .msg { margin: 6px 0; line-height: 1.4; }
+    .you { font-weight: 600; }
+    .stranger { color: #2563eb; }
+    .system { color: #64748b; font-style: italic; font-size: 0.9em; }
+    .action-row { display: flex; gap: 8px; margin-bottom: 8px; }
+    form { display: flex; gap: 8px; }
+    input[type="text"]#msg-input { flex: 1; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; }
+    button { padding: 10px 16px; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    #start-btn { background: #16a34a; color: white; flex: 1; }
+    #next-btn { background: #2563eb; color: white; flex: 1; }
+    #stop-btn { background: #ef4444; color: white; flex: 1; }
+    #send-btn { background: #0f172a; color: white; }
+    @media (max-width: 700px) { .main-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="top-bar">
+    <div>
+      <h2 style="margin: 0;">Stranger Video Chat</h2>
+      <div id="status">Requesting camera & mic access...</div>
+    </div>
+    <div class="tag-box">
+      <label for="tags-input"><strong>Interests:</strong></label>
+      <input id="tags-input" type="text" placeholder="e.g. coding, music, games" />
+    </div>
+  </div>
+
+  <div class="main-grid">
+    <div class="videos">
+      <div class="video-box">
+        <video id="remote-video" autoplay playsinline></video>
+        <span class="label">Stranger</span>
+      </div>
+      <div class="video-box">
+        <video id="local-video" autoplay muted playsinline></video>
+        <span class="label">You</span>
+      </div>
+      <div class="media-controls">
+        <button id="mute-btn" type="button">Mute Mic</button>
+        <button id="cam-btn" type="button">Turn Camera Off</button>
+      </div>
+    </div>
+
+    <div class="chat-box">
+      <div class="action-row">
+        <button id="start-btn" type="button" disabled>Start</button>
+        <button id="next-btn" type="button" disabled>Next</button>
+        <button id="stop-btn" type="button" disabled>Stop</button>
+      </div>
+      <div id="messages"></div>
+      <div id="typing-indicator"></div>
+      <form id="chat-form">
+        <input id="msg-input" type="text" placeholder="Type a message..." autocomplete="off" disabled />
+        <button id="send-btn" type="submit" disabled>Send</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const statusEl = document.getElementById("status");
+    const tagsInput = document.getElementById("tags-input");
+    const messagesEl = document.getElementById("messages");
+    const typingEl = document.getElementById("typing-indicator");
+    const formEl = document.getElementById("chat-form");
+    const inputEl = document.getElementById("msg-input");
+    const sendBtn = document.getElementById("send-btn");
+    const startBtn = document.getElementById("start-btn");
+    const nextBtn = document.getElementById("next-btn");
+    const stopBtn = document.getElementById("stop-btn");
+    const muteBtn = document.getElementById("mute-btn");
+    const camBtn = document.getElementById("cam-btn");
+    const localVideo = document.getElementById("local-video");
+    const remoteVideo = document.getElementById("remote-video");
+
+    let socket;
+    let localStream;
+    let peerConnection;
+    let isMatched = false;
+    let isSearchingOrChatting = false;
+    let isMicMuted = false;
+    let isCameraOff = false;
+    let typingTimeout = null;
+
+    const rtcConfig = {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" }
+      ]
+    };
+
+    function getCurrentTags() {
+      return tagsInput.value
+        .split(",")
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean);
+    }
+
+    function addMessage(text, type) {
+      const div = document.createElement("div");
+      div.className = `msg ${type}`;
+      div.textContent = text;
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function updateButtons() {
+      startBtn.disabled = !socket || isSearchingOrChatting;
+      nextBtn.disabled = !socket || !isSearchingOrChatting;
+      stopBtn.disabled = !socket || !isSearchingOrChatting;
+      inputEl.disabled = !isMatched;
+      sendBtn.disabled = !isMatched;
+    }
+
+    function setMatchedState(matched) {
+      isMatched = matched;
+      typingEl.textContent = "";
+      updateButtons();
+      if (matched) inputEl.focus();
+    }
+
+    function closePeerConnection() {
+      if (peerConnection) {
+        peerConnection.close();
+        peerConnection = null;
+      }
+      remoteVideo.srcObject = null;
+    }
+
+    function createPeerConnection() {
+      closePeerConnection();
+      peerConnection = new RTCPeerConnection(rtcConfig);
+
+      localStream.getTracks().forEach((track) => {
+        peerConnection.addTrack(track, localStream);
+      });
+
+      peerConnection.ontrack = (event) => {
+        remoteVideo.srcObject = event.streams[0];
+      };
+
+      peerConnection.onicecandidate = (event) => {
+        if (event.candidate) {
+          socket.emit("ice-candidate", event.candidate);
+        }
+      };
+    }
+
+    async function startApp() {
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        localVideo.srcObject = localStream;
+      } catch (err) {
+        statusEl.textContent = "Camera/Mic blocked or missing. Please allow camera access and refresh.";
+        return;
+      }
+
+      socket = io();
+      isSearchingOrChatting = false;
+      setMatchedState(false);
+      statusEl.textContent = "Ready. Enter optional interests and click Start.";
+      addMessage("Click Start when you're ready to chat.", "system");
+
+      socket.on("waiting", ({ tags }) => {
+        closePeerConnection();
+        isSearchingOrChatting = true;
+        setMatchedState(false);
+        if (tags && tags.length) {
+          statusEl.textContent = `Looking for someone into: ${tags.join(", ")}...`;
+          addMessage(`Searching for tags: ${tags.join(", ")} (5s fallback to random)...`, "system");
+        } else {
+          statusEl.textContent = "Looking for a stranger...";
+          addMessage("Waiting for someone to connect...", "system");
+        }
+      });
+
+      socket.on("matched", async ({ initiator, matchedTag }) => {
+        messagesEl.innerHTML = "";
+        isSearchingOrChatting = true;
+        setMatchedState(true);
+        statusEl.textContent = matchedTag
+          ? `Connected via shared interest: ${matchedTag}`
+          : "Connected to a stranger!";
+        addMessage(
+          matchedTag
+            ? `You both like "${matchedTag}". Say hi!`
+            : "You are now chatting with a random stranger.",
+          "system"
+        );
+
+        createPeerConnection();
+
+        if (initiator) {
+          const offer = await peerConnection.createOffer();
+          await peerConnection.setLocalDescription(offer);
+          socket.emit("offer", offer);
+        }
+      });
+
+      socket.on("offer", async (offer) => {
+        if (!peerConnection) createPeerConnection();
+        await peerConnection.setRemoteDescription(new RTCSessionDescription(offer));
+        const answer = await peerConnection.createAnswer();
+        await peerConnection.setLocalDescription(answer);
+        socket.emit("answer", answer);
+      });
+
+      socket.on("answer", async (answer) => {
+        if (peerConnection) {
+          await peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+        }
+      });
+
+      socket.on("ice-candidate", async (candidate) => {
+        if (peerConnection) {
+          try {
+            await peerConnection.addIceCandidate(new RTCIceCandidate(candidate));
+          } catch (e) {
+            console.error("Error adding ICE candidate:", e);
+          }
+        }
+      });
+
+      socket.on("chat-message", (text) => {
+        typingEl.textContent = "";
+        addMessage(`Stranger: ${text}`, "stranger");
+      });
+
+      socket.on("typing", (isTyping) => {
+        typingEl.textContent = isTyping ? "Stranger is typing..." : "";
+      });
+
+      socket.on("partner-left", () => {
+        closePeerConnection();
+        setMatchedState(false);
+        statusEl.textContent = "Stranger disconnected. Re-queuing...";
+        addMessage("Stranger disconnected.", "system");
+      });
+
+      socket.on("stopped", () => {
+        closePeerConnection();
+        isSearchingOrChatting = false;
+        setMatchedState(false);
+        statusEl.textContent = "Stopped. Click Start whenever you want to chat again.";
+        addMessage("Chat stopped.", "system");
+      });
+    }
+
+    startBtn.addEventListener("click", () => {
+      if (!socket) return;
+      messagesEl.innerHTML = "";
+      isSearchingOrChatting = true;
+      updateButtons();
+      socket.emit("next", getCurrentTags());
+    });
+
+    nextBtn.addEventListener("click", () => {
+      if (!socket) return;
+      closePeerConnection();
+      setMatchedState(false);
+      messagesEl.innerHTML = "";
+      statusEl.textContent = "Finding next stranger...";
+      socket.emit("next", getCurrentTags());
+    });
+
+    stopBtn.addEventListener("click", () => {
+      if (!socket) return;
+      socket.emit("stop");
+    });
+
+    muteBtn.addEventListener("click", () => {
+      if (!localStream) return;
+      isMicMuted = !isMicMuted;
+      localStream.getAudioTracks().forEach((track) => {
+        track.enabled = !isMicMuted;
+      });
+      muteBtn.textContent = isMicMuted ? "Unmute Mic" : "Mute Mic";
+      muteBtn.classList.toggle("off", isMicMuted);
+    });
+
+    camBtn.addEventListener("click", () => {
+      if (!localStream) return;
+      isCameraOff = !isCameraOff;
+      localStream.getVideoTracks().forEach((track) => {
+        track.enabled = !isCameraOff;
+      });
+      camBtn.textContent = isCameraOff ? "Turn Camera On" : "Turn Camera Off";
+      camBtn.classList.toggle("off", isCameraOff);
+    });
+
+    inputEl.addEventListener("input", () => {
+      if (!socket || !isMatched) return;
+      socket.emit("typing", true);
+      clearTimeout(typingTimeout);
+      typingTimeout = setTimeout(() => {
+        socket.emit("typing", false);
+      }, 1000);
+    });
+
+    formEl.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const text = inputEl.value.trim();
+      if (!text || !isMatched) return;
+      socket.emit("typing", false);
+      socket.emit("chat-message", text);
+      addMessage(`You: ${text}`, "you");
+      inputEl.value = "";
+    });
+
+    startApp();
+  </script>
+</body>
+</html>
